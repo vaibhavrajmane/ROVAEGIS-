@@ -113,6 +113,7 @@ export interface RareSpeciesRecord {
   standoffViolation: boolean;
   distanceM: number;
   detected: boolean;
+  everDetected?: boolean;
 }
 
 export interface MissionObjective {

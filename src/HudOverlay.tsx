@@ -91,25 +91,30 @@ function exportReport(telemetry: TelemetrySnapshot, format: 'json' | 'csv') {
   } else {
     mime = 'text/csv';
     ext = 'csv';
+    const csvCell = (val: string | number): string => {
+      const raw = String(val).replace(/\r?\n/g, ' ');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const rows = [
       ['Section', 'ID', 'Label', 'Metric', 'Depth_m', 'GPS', 'Status'].join(','),
       [
         'HYDROSTATIC',
         'AEGIS-01',
-        `"Sea=${telemetry.seaState};WaveH=${telemetry.waveHeightM}m;Orbital=${telemetry.waveOrbitalMs}m/s"`,
-        `NetB=${telemetry.netBuoyancyN}N;Subm=${telemetry.submergedPct}%;Trim=${telemetry.buoyancyTrim}`,
+        csvCell(`Sea=${telemetry.seaState};WaveH=${telemetry.waveHeightM}m;Orbital=${telemetry.waveOrbitalMs}m/s`),
+        csvCell(`NetB=${telemetry.netBuoyancyN}N;Subm=${telemetry.submergedPct}%;Trim=${telemetry.buoyancyTrim}`),
         telemetry.depthM,
-        `"target=${telemetry.targetDepthM}m"`,
+        csvCell(`target=${telemetry.targetDepthM}m`),
         telemetry.depthHoldEnabled ? 'DEPTH_HOLD_ON' : 'MANUAL_HEAVE',
       ].join(','),
       ...telemetry.heapNodes.map((n) =>
-        ['THREAT', n.id, `"${n.title}"`, n.priority, n.depthM, `"${n.gps.formatted}"`, n.severityLabel].join(',')
+        ['THREAT', csvCell(n.id), csvCell(n.title), n.priority, n.depthM, csvCell(n.gps.formatted), csvCell(n.severityLabel)].join(',')
       ),
-      ...telemetry.rareSpecies.filter((r) => r.detected).map((r) =>
-        ['RARE', r.id, `"${r.label}"`, r.confidence, r.depthM, `"${r.gps.formatted}"`, r.entangled ? 'ENTANGLED' : 'PASSIVE'].join(',')
+      ...telemetry.rareSpecies.filter((r) => r.detected || r.everDetected).map((r) =>
+        ['RARE', csvCell(r.id), csvCell(r.label), r.confidence, r.depthM, csvCell(r.gps.formatted), r.entangled ? 'ENTANGLED' : 'LOGGED'].join(',')
       ),
       ...telemetry.samples.map((s) =>
-        ['SAMPLE', s.id, `"Water Profile"`, `pH=${s.reading.ph};DO=${s.reading.dissolvedOxygenMgL};NTU=${s.reading.turbidityNTU}`, s.depthM, `"${s.gps.formatted}"`, 'LOGGED'].join(',')
+        ['SAMPLE', csvCell(s.id), csvCell('Water Profile'), csvCell(`pH=${s.reading.ph};DO=${s.reading.dissolvedOxygenMgL};NTU=${s.reading.turbidityNTU}`), s.depthM, csvCell(s.gps.formatted), 'LOGGED'].join(',')
       ),
     ];
     content = rows.join('\n');
@@ -311,7 +316,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         litersExtracted: telemetry.litersExtracted,
         water: telemetry.water,
         topThreats: telemetry.heapNodes.slice(0, 5),
-        rareSpecies: telemetry.rareSpecies.filter((r) => r.detected),
+        rareSpecies: telemetry.rareSpecies.filter((r) => r.detected || r.everDetected),
         vessels: telemetry.vessels,
       };
       const res = await fetch('/api/ai/analyze', {
@@ -710,7 +715,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => api?.resetMission()}
+                  onClick={() => {
+                    setZoomVal(1);
+                    api?.resetMission();
+                  }}
                   className="px-2 py-1 rounded text-[10px] font-medium bg-[#0b192b] hover:bg-[#142a46] border border-slate-700 text-slate-300 flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
@@ -1074,7 +1082,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                             {r.label}
                           </span>
                           <span className="font-mono-tabular text-slate-400 shrink-0">
-                            {r.detected ? `${r.gps.formatted} · ${r.depthM}m` : 'Not in range'}
+                            {r.detected || r.everDetected
+                              ? `${r.gps.formatted} · ${r.depthM}m${r.detected ? '' : ' (logged)'}`
+                              : 'Not in range'}
                           </span>
                         </div>
                       ))}

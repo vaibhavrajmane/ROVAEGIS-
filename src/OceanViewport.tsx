@@ -859,6 +859,7 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
     let noseActiveScanId: string | null = null;
     const noseLockedIds = new Set<string>();
     const discoveredIds = new Set<string>(); // permanent mission archive (live FOV tracking forgets out-of-view targets)
+    const enqueuedThreatIds = new Set<string>(); // ensures Nose Cam first-sightings still enter Threat Heap once confirmed
     const trackables: TrackableObject[] = [
       {
         id: 'OIL-PLUME-01',
@@ -1194,6 +1195,23 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
     let surveyIndex = 0;
     let autoEngagedSkimmer = false;
 
+    const switchCameraMode = (mode: CameraMode) => {
+      cameraMode = mode;
+      controls.enabled = mode === 'orbit';
+      if (mode === 'nose') {
+        mainCamera.fov = 74 / noseZoom;
+        mainCamera.updateProjectionMatrix();
+      } else {
+        mainCamera.fov = 56;
+        mainCamera.updateProjectionMatrix();
+      }
+      if (mode === 'orbit') {
+        controls.target.set(rovState.pos.x, rovState.pos.y, rovState.pos.z);
+        controls.update();
+      }
+      statusMessage = `Camera switched to ${mode.toUpperCase()}`;
+    };
+
     // Keyboard state
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1205,14 +1223,11 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
         lightsOn = !lightsOn;
         statusMessage = lightsOn ? 'LED spotlights engaged (+14m visibility)' : 'LED spotlights off';
       } else if (k === '1') {
-        cameraMode = 'chase';
-        controls.enabled = false;
+        switchCameraMode('chase');
       } else if (k === '2') {
-        cameraMode = 'orbit';
-        controls.enabled = true;
+        switchCameraMode('orbit');
       } else if (k === '3') {
-        cameraMode = 'nose';
-        controls.enabled = false;
+        switchCameraMode('nose');
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -1294,22 +1309,7 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
 
     // Expose command API to React HUD
     commandApiRef.current = {
-      setCameraMode: (mode) => {
-        cameraMode = mode;
-        controls.enabled = mode === 'orbit';
-        if (mode === 'nose') {
-          mainCamera.fov = 74 / noseZoom;
-          mainCamera.updateProjectionMatrix();
-        } else {
-          mainCamera.fov = 56;
-          mainCamera.updateProjectionMatrix();
-        }
-        if (mode === 'orbit') {
-          controls.target.set(rovState.pos.x, rovState.pos.y, rovState.pos.z);
-          controls.update();
-        }
-        statusMessage = `Camera switched to ${mode.toUpperCase()}`;
-      },
+      setCameraMode: switchCameraMode,
       setGraphicsPreset: (preset) => {
         graphicsPreset = preset;
         if (preset === 'performance') {
@@ -1416,7 +1416,7 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
           }
           statusMessage = `Comms restored — flushed ${flushed.length} queued alerts to Threat Heap`;
         } else {
-          statusMessage = 'COMMS BLACKOUT — buffering alerts to Circular Queue (0/200)';
+          statusMessage = `COMMS BLACKOUT — buffering alerts to Circular Queue (${offlineBuffer.size()}/${offlineBuffer.capacity})`;
         }
       },
       collectWaterSample: () => {
@@ -1497,16 +1497,37 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
         noseActiveScanId = null;
         noseLockedIds.clear();
         discoveredIds.clear();
+        enqueuedThreatIds.clear();
         heroFish.forEach((f) => {
           f.detected = false;
           f.observedInFocus = false;
           f.speedHistory = [];
+          f.historyTimer = 0;
         });
         rareEntities.forEach((r) => (r.detected = false));
         waterSamples.length = 0;
         while (sampleMarkerGroup.children.length > 0) {
-          sampleMarkerGroup.remove(sampleMarkerGroup.children[0]);
+          const marker = sampleMarkerGroup.children[0];
+          marker.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              child.geometry.dispose();
+              if (Array.isArray(child.material)) {
+                child.material.forEach((m) => m.dispose());
+              } else {
+                child.material.dispose();
+              }
+            }
+          });
+          sampleMarkerGroup.remove(marker);
         }
+        noseZoom = 1.0;
+        noseCamera.fov = 74;
+        noseCamera.updateProjectionMatrix();
+        mainCamera.fov = cameraMode === 'nose' ? 74 : 56;
+        mainCamera.updateProjectionMatrix();
+        lightsOn = true;
+        commsOnline = true;
+        lastFlushedCount = 0;
         autonomyMode = 'manual';
         patrolIndex = 0;
         surveyIndex = 0;
@@ -1521,7 +1542,11 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
         analyzedInjuredFish = false;
         observedFishFocus = false;
         mainCamera.position.set(4.8, -11.4, 11.2);
+        mainCamera.lookAt(-6.5, -10.2, -9.5);
+        controls.target.set(rovState.pos.x, rovState.pos.y, rovState.pos.z);
+        controls.update();
         statusMessage = 'Simulation reset — patrol ready';
+        hudAccum = 1;
       },
     };
 
@@ -2204,6 +2229,17 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
 
       // Honest Frustum + Turbidity-degraded Optical & Multibeam Sonar Detection
       const opticalRangeM = computeOpticalVisibility(waterReading.turbidityNTU, depthM, lightsOn);
+      const activePipEl = pipSlotRef.current;
+      if (showPipRef.current && cameraMode !== 'nose' && activePipEl) {
+        const pipRect = activePipEl.getBoundingClientRect();
+        if (pipRect.width > 16 && pipRect.height > 16) {
+          const pipAspect = Math.round(pipRect.width) / Math.round(pipRect.height);
+          if (Math.abs(noseCamera.aspect - pipAspect) > 0.005) {
+            noseCamera.aspect = pipAspect;
+            noseCamera.updateProjectionMatrix();
+          }
+        }
+      }
       noseCamera.updateMatrixWorld();
       mainCamera.updateMatrixWorld();
       _projScreenMatrix.multiplyMatrices(mainCamera.projectionMatrix, mainCamera.matrixWorldInverse);
@@ -2314,10 +2350,42 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
         }
 
         const hf = obj.fishId ? heroFishById.get(obj.fishId) : undefined;
+        const submitThreat = (wxPos: number, wyPos: number, wzPos: number, isInjured: boolean) => {
+          const firstThreatAdmission = !enqueuedThreatIds.has(obj.id);
+          if (!(firstThreatAdmission || obj.category === 'oil_plume' || obj.category === 'ghost_net' || isInjured)) return;
+          if (obj.basePriority < 40) return;
+          if (!(firstThreatAdmission || elapsedSec - lastOfflinePulse > 2.2)) return;
+
+          const priority = Math.min(100, Math.round(obj.basePriority + Math.max(0, 15 - distM * 0.4)));
+          const sev: ThreatNode['severityLabel'] =
+            priority >= 88 ? 'P1 CRITICAL' : priority >= 68 ? 'P2 HIGH' : priority >= 45 ? 'P3 MODERATE' : 'P4 INFO';
+          const node: ThreatNode = {
+            id: obj.id,
+            priority,
+            severityLabel: sev,
+            category: obj.category,
+            title: obj.label,
+            summary: obj.summary,
+            position: { x: wxPos, y: wyPos, z: wzPos },
+            depthM: Number(Math.max(0, -wyPos).toFixed(1)),
+            gps: worldToGps({ x: wxPos, y: wyPos, z: wzPos }),
+            confidence: Number(Math.max(0.55, Math.min(0.99, 0.96 - distM * 0.008)).toFixed(2)),
+            detectedAt: new Date().toISOString().slice(11, 19),
+            sensorSource: 'OPTICAL',
+          };
+          if (!commsOnline && elapsedSec - lastOfflinePulse > 1.8) {
+            lastOfflinePulse = elapsedSec;
+            enqueuedThreatIds.add(obj.id);
+            enqueueOrBufferThreat(node);
+          } else if (firstThreatAdmission) {
+            enqueuedThreatIds.add(obj.id);
+            enqueueOrBufferThreat(node);
+          }
+        };
+
         const scanProg = scanProgressById.get(obj.id) ?? 0;
         const readyToConfirm = !obj.detected && obj.id === activeScanId && scanProg >= 1.0 && inMainOptics;
         if (readyToConfirm) {
-          const firstEverDiscovery = !discoveredIds.has(obj.id);
           obj.detected = true;
           discoveredIds.add(obj.id);
           activeScanId = null;
@@ -2333,42 +2401,17 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
             if (re) re.detected = true;
           }
 
-          if (firstEverDiscovery || obj.category === 'oil_plume' || obj.category === 'ghost_net' || isInjured) {
-            if (obj.basePriority >= 40 && (firstEverDiscovery || elapsedSec - lastOfflinePulse > 2.2)) {
-              const priority = Math.min(100, Math.round(obj.basePriority + Math.max(0, 15 - distM * 0.4)));
-              const sev: ThreatNode['severityLabel'] =
-                priority >= 88 ? 'P1 CRITICAL' : priority >= 68 ? 'P2 HIGH' : priority >= 45 ? 'P3 MODERATE' : 'P4 INFO';
-              const node: ThreatNode = {
-                id: obj.id,
-                priority,
-                severityLabel: sev,
-                category: obj.category,
-                title: obj.label,
-                summary: obj.summary,
-                position: { x: wx, y: wy, z: wz },
-                depthM: Number(Math.max(0, -wy).toFixed(1)),
-                gps: worldToGps({ x: wx, y: wy, z: wz }),
-                confidence: Number(Math.max(0.55, Math.min(0.99, 0.96 - distM * 0.008)).toFixed(2)),
-                detectedAt: new Date().toISOString().slice(11, 19),
-                sensorSource: 'OPTICAL',
-              };
-              if (!commsOnline && elapsedSec - lastOfflinePulse > 1.8) {
-                lastOfflinePulse = elapsedSec;
-                enqueueOrBufferThreat(node);
-              } else if (firstEverDiscovery) {
-                enqueueOrBufferThreat(node);
-              }
-            }
-          }
+          submitThreat(wx, wy, wz, isInjured);
         }
 
-        // Confirm PiP Nose Cam independent lock
+        // Confirm PiP Nose Cam independent lock (also admits newly sighted threats to Threat Heap)
         const noseProg = noseScanProgressById.get(obj.id) ?? 0;
         if (!noseLockedIds.has(obj.id) && obj.id === noseActiveScanId && noseProg >= 1.0 && inNoseOptics) {
           noseLockedIds.add(obj.id);
           discoveredIds.add(obj.id);
           noseActiveScanId = null;
           if (hf && hf.injured) analyzedInjuredFish = true;
+          submitThreat(wx, wy, wz, hf ? hf.injured : false);
         }
 
         // Screen-space bounding boxes: ONLY for currently visible objects in active camera FOV
@@ -2504,6 +2547,7 @@ export const OceanViewport: React.FC<OceanViewportProps> = ({
             standoffViolation: distM < 5.5,
             distanceM: Number(distM.toFixed(1)),
             detected: r.detected,
+            everDetected: discoveredIds.has(r.id),
           };
         });
 

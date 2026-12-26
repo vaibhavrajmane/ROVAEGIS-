@@ -323,8 +323,9 @@ export function computeOpticalVisibility(turbidityNTU: number, depthM: number, l
  * Reduces oil plume volume & intensity when ROV skimmer extracts hydrocarbons.
  */
 export function extractOilFromPlume(plume: OilPlumeState, dt: number, extractionRateLps = 48): number {
-  if (plume.litersRemaining <= 0.1 || plume.intensity <= 0.01) return 0;
-  const extracted = Math.min(plume.litersRemaining, extractionRateLps * dt);
+  if (!Number.isFinite(dt) || dt <= 0 || plume.litersRemaining <= 0.1 || plume.intensity <= 0.01) return 0;
+  const safeRate = Number.isFinite(extractionRateLps) && extractionRateLps > 0 ? extractionRateLps : 0;
+  const extracted = Math.min(plume.litersRemaining, safeRate * dt);
   plume.litersRemaining = Math.max(0, plume.litersRemaining - extracted);
   plume.litersExtracted += extracted;
   const fraction = plume.litersRemaining / Math.max(1, plume.litersInitial);

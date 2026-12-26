@@ -513,4 +513,26 @@ test('RTB from spawn arrives cleanly under ocean current with zero spinning or s
   assert.ok(maxYawRate < 0.05, `Expected no yaw spinning at close range, got ${maxYawRate.toFixed(3)} rad/s`);
 });
 
-
+test('extractOilFromPlume ignores negative, zero, NaN dt and invalid extraction rates', () => {
+  const plume: OilPlumeState = {
+    center: { x: 0, y: -12, z: 0 },
+    initialRadius: 10,
+    currentRadius: 10,
+    intensity: 1,
+    litersInitial: 500,
+    litersRemaining: 500,
+    litersExtracted: 0,
+  };
+  assert.equal(extractOilFromPlume(plume, -1), 0);
+  assert.equal(extractOilFromPlume(plume, 0), 0);
+  assert.equal(extractOilFromPlume(plume, Number.NaN), 0);
+  assert.equal(extractOilFromPlume(plume, Number.POSITIVE_INFINITY), 0);
+  assert.equal(extractOilFromPlume(plume, 1, -10), 0);
+  assert.equal(extractOilFromPlume(plume, 1, Number.NaN), 0);
+  assert.equal(plume.litersRemaining, 500);
+  assert.equal(plume.litersExtracted, 0);
+  assert.equal(plume.intensity, 1);
+  assert.equal(extractOilFromPlume(plume, 1, 50), 50);
+  assert.equal(plume.litersRemaining, 450);
+  assert.equal(plume.litersExtracted, 50);
+});
