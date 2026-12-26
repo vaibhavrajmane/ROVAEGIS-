@@ -1,0 +1,8 @@
+{
+  "name": "Remix AEGIS Ocean Sentinel 3D",
+  "description": "Photorealistic 3D WebGL underwater ROV patrol and marine environmental telemetry workbench with 6-DOF hydrodynamics, honest frustum/sonar sensing, autonomous mission systems, and calibrated AI decision support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
